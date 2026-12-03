@@ -1,0 +1,101 @@
+name: On Demand Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner image (x86_64 or arm64)"
+        type: choice
+        default: ubuntu-24.04
+        options:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+      extra_ssh_pubkey:
+        description: "Optional extra SSH public key to authorise"
+        type: string
+        default: ""
+
+concurrency:
+  group: runner-on-demand
+  cancel-in-progress: false
+
+jobs:
+  dev:
+    name: On Demand Runner (${{ inputs.runner }})
+    runs-on: ${{ inputs.runner }}
+    # GitHub-hosted jobs are hard-capped at 360 minutes.
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          # oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          # oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          # tags: tag:ci
+          hostname: on-demand-${{ github.run_id }}
+
+      - name: Enable KVM
+        run: |
+          set -eux
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm does not exist on this runner image"
+            exit 1
+          fi
+          # The standard recipe (from Android-emulator CI): make /dev/kvm
+          # accessible to the runner user.
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+          sudo usermod -aG kvm "$USER" || true
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          grep -E -c '(vmx|svm)' /proc/cpuinfo || true
+          echo "KVM_OK=1" >> "$GITHUB_ENV"
+
+      - name: Install and start sshd with authorized keys
+        env:
+          EXTRA_KEY: ${{ inputs.extra_ssh_pubkey }}
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          : > ~/.ssh/authorized_keys
+          curl -fsSL "https://github.com/${{ github.actor }}.keys" >> ~/.ssh/authorized_keys || true
+          if [ -n "$EXTRA_KEY" ]; then echo "$EXTRA_KEY" >> ~/.ssh/authorized_keys; fi
+          sort -u ~/.ssh/authorized_keys -o ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          echo "Authorized keys:"; ssh-keygen -lf ~/.ssh/authorized_keys || cat ~/.ssh/authorized_keys
+          # Public-key auth only.
+          sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+          sudo sed -i 's/^#\?PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config
+          sudo ssh-keygen -A
+          sudo service ssh start || sudo systemctl start ssh || sudo /usr/sbin/sshd
+          ss -tlnp | grep ':22' || sudo ss -tlnp
+
+      - uses: DeterminateSystems/determinate-nix-action@v3.24.3
+
+      - name: Report connection info
+        run: |
+          TS_IP="$(tailscale ip -4)"
+          TS_NAME="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+          {
+            echo "## KVM dev machine is up"
+            echo ""
+            echo "- Tailscale name: \`$TS_NAME\`"
+            echo "- Tailscale IP: \`$TS_IP\`"
+            echo "- SSH: \`ssh runner@$TS_NAME\` (or \`ssh runner@$TS_IP\`)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "ssh command: ssh runner@$TS_IP   (name: $TS_NAME)"
+
+      - name: Sleep until cancelled or the 6h cap
+        run: |
+          echo "Dev machine ready. Sleeping — cancel the job to tear down."
+          while true; do
+            echo "[$(date -u +%H:%M:%SZ)] alive — tailscale ip: $(tailscale ip -4 2>/dev/null || echo '?'), ssh runner@$(tailscale ip -4 2>/dev/null || echo '?')"
+            sleep 300
+          done
