@@ -1,5 +1,7 @@
 name: On Demand Runner
 
+run-name: "Runner: ${{ inputs.run_name || inputs.runner }}"
+
 on:
   workflow_dispatch:
     inputs:
@@ -10,6 +12,10 @@ on:
         options:
           - ubuntu-24.04
           - ubuntu-24.04-arm
+      run_name:
+        description: "Optional name for the run in UI"
+        type: string
+        default: ""
       extra_ssh_pubkey:
         description: "Optional extra SSH public keys (comma-separated) to authorize"
         type: string
