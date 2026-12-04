@@ -20,6 +20,10 @@ on:
         description: "Optional extra SSH public keys (comma-separated) to authorize"
         type: string
         default: ""
+      ipv6_support:
+        description: "Enable IPv6 support (uses Cloudflare WARP)"
+        type: boolean
+        default: false
 
 jobs:
   dev:
@@ -38,6 +42,21 @@ jobs:
           # oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           # tags: tag:ci
           hostname: on-demand-${{ github.run_id }}
+
+      - name: Enable IPv6 support (Cloudflare WARP)
+        if: ${{ inputs.ipv6_support }}
+        run: |
+          # Install the WARP client (Ubuntu/Debian)
+          curl -fsSl https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+          sudo apt-get update && sudo apt-get install -y cloudflare-warp
+
+          warp-cli --accept-tos registration new
+          warp-cli --accept-tos mode warp
+          warp-cli --accept-tos connect
+
+          warp-cli --accept-tos status
+          curl -6 -s https://www.cloudflare.com/cdn-cgi/trace | grep -E 'ip=|warp='
 
       - name: Enable KVM
         if: ${{ inputs.runner == 'ubuntu-24.04' }}
