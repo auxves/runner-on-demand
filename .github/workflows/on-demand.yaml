@@ -42,6 +42,7 @@ jobs:
           # oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           # tags: tag:ci
           hostname: on-demand-${{ github.run_id }}
+          args: --accept-routes=false
 
       - name: Enable IPv6 support (Cloudflare WARP)
         if: ${{ inputs.ipv6_support }}
